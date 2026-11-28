@@ -14,7 +14,7 @@ omarchy pkg add go gtk4-layer-shell
 ```
 
 ```sh
-omarchy plugin add https://github.com/ESHAYAT102/confetti-omarchy-plugin.git --enable
+omarchy plugin add https://get.eshayat.com/confetti-omarchy-plugin.git --enable
 ```
 
 If you install without `--enable`, enable the plugin before using it:
