@@ -73,20 +73,44 @@ def strip_comments(source):
 
 def parse_jsonc(source):
     without_comments = strip_comments(source)
-    without_trailing_commas = re.sub(r",(\s*[}\]])", r"\1", without_comments)
+    without_trailing_commas = re.sub(
+        r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])',
+        lambda match: match.group(1) or "",
+        without_comments,
+    )
     value = json.loads(without_trailing_commas)
     if not isinstance(value, dict):
         raise ValueError("menu extension must contain a top-level object")
     return value
 
 
+def read_source(path):
+    with path.open(encoding="utf-8", newline="") as stream:
+        return stream.read()
+
+
+def find_marker(source, marker, start=0):
+    stripped = strip_comments(source)
+    position = source.find(marker, start)
+    while position != -1:
+        # Skip marker text inside strings and inside other comments.
+        if stripped[position] == " " and strip_comments(source[:position] + "0").endswith("0"):
+            return position
+        position = source.find(marker, position + 1)
+    return -1
+
+
 def write_atomic(path, content):
+    # Replace the target of a symlinked menu file, not the link itself.
+    path = Path(os.path.realpath(path))
     path.parent.mkdir(parents=True, exist_ok=True)
     mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o644
     descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as stream:
             stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
         os.chmod(temporary, mode)
         os.replace(temporary, path)
     except BaseException:
@@ -96,10 +120,16 @@ def write_atomic(path, content):
 
 
 def install(path):
-    source = path.read_text(encoding="utf-8") if path.exists() else "{}\n"
+    source = read_source(path) if path.exists() else "{}\n"
+    newline = "\r\n" if "\r\n" in source else "\n"
+    if not strip_comments(source).strip():
+        # Omarchy treats an empty or comment-only file as an empty menu.
+        if source and not source.endswith("\n"):
+            source += newline
+        source += "{}" + newline
     items = parse_jsonc(source)
 
-    if MARKER_START in source:
+    if find_marker(source, MARKER_START) != -1:
         print("Confetti is already in the Omarchy Trigger menu.")
         return
     if ENTRY_ID in items:
@@ -117,9 +147,11 @@ def install(path):
     separator = "," if items and not significant_prefix.endswith(",") else ""
     before_entry = prefix[:content_end] + separator + prefix[content_end:]
     if not before_entry.endswith("\n"):
-        before_entry += "\n"
-    updated = before_entry + ENTRY + "\n" + source[closing_brace:]
-    parse_jsonc(updated)
+        before_entry += newline
+    updated = before_entry + ENTRY.replace("\n", newline) + newline + source[closing_brace:]
+    result = parse_jsonc(updated)
+    if ENTRY_ID not in result or {key: result[key] for key in result if key != ENTRY_ID} != items:
+        raise ValueError("could not add the entry without changing other menu entries")
     write_atomic(path, updated)
     print("Added Confetti to the Omarchy Trigger menu.")
 
@@ -129,21 +161,24 @@ def remove(path):
         print("Confetti is not in the Omarchy Trigger menu.")
         return
 
-    source = path.read_text(encoding="utf-8")
-    marker = source.find(MARKER_START)
+    source = read_source(path)
+    marker = find_marker(source, MARKER_START)
     if marker == -1:
         print("Confetti is not in the Omarchy Trigger menu.")
         return
 
+    items = parse_jsonc(source)
     block_start = source.rfind("\n", 0, marker) + 1
-    marker_end = source.find(MARKER_END, marker)
+    if source[block_start:marker].strip():
+        block_start = marker
+    marker_end = find_marker(source, MARKER_END, marker)
     if marker_end == -1:
         raise ValueError("Confetti menu entry has a start marker but no end marker")
     block_end = source.find("\n", marker_end)
     block_end = len(source) if block_end == -1 else block_end + 1
 
     before = source[:block_start]
-    after = source[block_end:].lstrip("\n")
+    after = source[block_end:]
     significant_before = strip_comments(before).rstrip()
     significant_after = strip_comments(after).lstrip()
     if significant_after.startswith(","):
@@ -153,7 +188,9 @@ def remove(path):
         comma = len(significant_before) - 1
         before = before[:comma] + before[comma + 1:]
     updated = before + after
-    parse_jsonc(updated)
+    items.pop(ENTRY_ID, None)
+    if parse_jsonc(updated) != items:
+        raise ValueError("other menu entries are inside the Confetti markers; move them out first")
     write_atomic(path, updated)
     print("Removed Confetti from the Omarchy Trigger menu.")
 
@@ -163,7 +200,7 @@ def main():
     parser.add_argument("action", choices=("install", "remove"))
     arguments = parser.parse_args()
 
-    config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     menu_path = config_home / "omarchy" / "extensions" / "omarchy-menu.jsonc"
     try:
         globals()[arguments.action](menu_path)
