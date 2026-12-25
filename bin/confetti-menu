@@ -105,14 +105,15 @@ def install(path):
     if ENTRY_ID in items:
         raise ValueError(f"menu entry '{ENTRY_ID}' already exists and is not managed by this plugin")
 
-    trimmed_length = len(source.rstrip())
+    significant_source = strip_comments(source).rstrip()
+    trimmed_length = len(significant_source)
     if trimmed_length == 0 or source[trimmed_length - 1] != "}":
         raise ValueError("menu extension does not end with a top-level object")
 
     closing_brace = trimmed_length - 1
     prefix = source[:closing_brace]
-    content_end = len(prefix.rstrip())
-    significant_prefix = strip_comments(prefix[:content_end]).rstrip()
+    significant_prefix = significant_source[:closing_brace].rstrip()
+    content_end = len(significant_prefix)
     separator = "," if items and not significant_prefix.endswith(",") else ""
     before_entry = prefix[:content_end] + separator + prefix[content_end:]
     if not before_entry.endswith("\n"):
@@ -141,11 +142,17 @@ def remove(path):
     block_end = source.find("\n", marker_end)
     block_end = len(source) if block_end == -1 else block_end + 1
 
-    before = source[:block_start].rstrip()
-    if before.endswith(","):
-        before = before[:-1].rstrip()
+    before = source[:block_start]
     after = source[block_end:].lstrip("\n")
-    updated = before + "\n" + after
+    significant_before = strip_comments(before).rstrip()
+    significant_after = strip_comments(after).lstrip()
+    if significant_after.startswith(","):
+        comma = len(after) - len(significant_after)
+        after = after[:comma] + after[comma + 1:]
+    elif significant_after.startswith("}") and significant_before.endswith(","):
+        comma = len(significant_before) - 1
+        before = before[:comma] + before[comma + 1:]
+    updated = before + after
     parse_jsonc(updated)
     write_atomic(path, updated)
     print("Removed Confetti from the Omarchy Trigger menu.")
